@@ -1,94 +1,120 @@
-// The station economy: selling cargo, buying fuel, refining Helium-3 into fuel and patching
-// hull with Bio-gel. Every function here is pure arithmetic on the ship plus a log line —
-// the physics step decides when the ship is docked, this file decides what the trade is worth.
+// economy.js — the station economy: selling cargo, buying fuel, hull
+// repairs, and the two field conversions (refine Helium-3 into fuel,
+// patch hull with Bio-gel). Each action returns a log line for the
+// discovery log, or null when it cannot run.
 
-import { RESOURCES, SHIP, STATION } from './config.js';
-import { cargoUsed, logEntry } from './worldgen.js';
+import { SHIP, ECONOMY, RESOURCES } from './config.js';
 
-/** The nearest station and how far the ship is from its edge, or null when none is close. */
-export function stationInReach(state) {
-  const ship = state.ship;
-  let best = null;
-  let bestDist = Infinity;
-  for (const body of state.bodies) {
-    if (body.kind !== 'station') continue;
-    const dist = Math.hypot(body.x - ship.x, body.y - ship.y);
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = body;
-    }
+/** Credits value of everything currently in the hold. */
+export function cargoValue(ship) {
+  let total = 0;
+  for (const [name, qty] of Object.entries(ship.cargo)) {
+    total += (RESOURCES[name]?.price || 0) * qty;
   }
-  if (!best || bestDist > best.r + STATION.dockRange) return null;
-  return { station: best, dist: bestDist };
+  return total;
 }
 
-/** Sell everything in the hold. Returns the credits earned. */
-export function sellCargo(state, stationName) {
+/** Sell every unit in the hold at a station. */
+export function sellAllCargo(state) {
   const ship = state.ship;
-  const earned = Object.entries(ship.cargo).reduce((sum, [key, n]) => sum + Math.floor(n) * RESOURCES[key].price, 0);
-  if (earned <= 0) return 0;
-  for (const key of Object.keys(ship.cargo)) ship.cargo[key] = 0;
-  ship.credits += earned;
-  state.creditsEarned += earned;
-  logEntry(state, `Sold the hold at ${stationName} for ${earned} credits.`);
-  return earned;
+  if (ship.cargoUsed <= 0) return null;
+  const value = cargoValue(ship);
+  const units = ship.cargoUsed;
+  ship.cargo = {};
+  ship.cargoUsed = 0;
+  ship.credits += value;
+  state.stats.creditsEarned += value;
+  return `Sold ${units} units of ore for ${value} credits`;
 }
 
-/** Fill the tank as far as the credits stretch. Returns the fuel bought. */
-export function buyFuel(state, stationName) {
+/** Fill the fuel tank at a station, paying per unit. Buys what credits allow. */
+export function buyFuel(state) {
   const ship = state.ship;
-  const need = SHIP.fuelMax - ship.fuel;
-  if (need <= 0.5) return 0;
-  const affordable = Math.min(need, ship.credits * STATION.fuelPerCredit);
-  if (affordable <= 0) {
-    logEntry(state, `${stationName}: no credits for fuel. Sell cargo or refine Helium-3.`);
-    return 0;
-  }
-  const cost = Math.ceil(affordable / STATION.fuelPerCredit);
-  ship.fuel += affordable;
-  ship.credits -= cost;
-  logEntry(state, `Refuelled at ${stationName} — ${Math.round(ship.fuel)} fuel for ${cost} credits.`);
-  return affordable;
+  const missing = SHIP.FUEL_MAX - ship.fuel;
+  if (missing <= 0) return 'Fuel tank already full';
+  const afford = Math.floor(ship.credits / ECONOMY.FUEL_UNIT_COST);
+  const buy = Math.min(missing, afford);
+  if (buy <= 0) return 'Not enough credits for fuel';
+  ship.fuel += buy;
+  ship.credits -= buy * ECONOMY.FUEL_UNIT_COST;
+  return `Bought ${buy} fuel for ${buy * ECONOMY.FUEL_UNIT_COST} credits`;
 }
 
-/**
- * Refine Helium-3 into fuel, one unit at a time, until the tank is full or the Helium-3 runs
- * out. No credits change hands: the ore is the payment.
- */
-export function refineHelium(state) {
+/** Repair the hull at a station, paying per point. Repairs what credits allow. */
+export function repairHull(state) {
   const ship = state.ship;
-  const room = SHIP.fuelMax - ship.fuel;
-  if (room <= 0.5 || ship.cargo.helium < 1) return 0;
-  const units = Math.min(Math.floor(ship.cargo.helium), Math.floor(room / STATION.refineFuelPerHelium));
-  if (units <= 0) return 0;
-  ship.cargo.helium -= units;
-  ship.fuel += units * STATION.refineFuelPerHelium;
-  logEntry(state, `Refined ${units} Helium-3 into ${units * STATION.refineFuelPerHelium} fuel.`);
-  return units;
+  const missing = SHIP.HULL_MAX - ship.hull;
+  if (missing <= 0) return 'Hull already at full strength';
+  const afford = Math.floor(ship.credits / ECONOMY.HULL_UNIT_COST);
+  const fix = Math.min(missing, afford);
+  if (fix <= 0) return 'Not enough credits for repairs';
+  ship.hull += fix;
+  ship.credits -= fix * ECONOMY.HULL_UNIT_COST;
+  return `Repaired ${fix} hull for ${fix * ECONOMY.HULL_UNIT_COST} credits`;
 }
 
-/** Patch the hull with Bio-gel, one unit at a time, until the hull is whole or the gel runs out. */
+/** Refine Helium-3 into fuel anywhere (field conversion, key F). */
+export function refineFuel(state) {
+  const ship = state.ship;
+  const have = ship.cargo['Helium-3'] || 0;
+  if (have < ECONOMY.REFINE_HELIUM_COST) return 'Need 2 Helium-3 to refine fuel';
+  if (ship.fuel >= SHIP.FUEL_MAX) return 'Fuel tank already full';
+  ship.cargo['Helium-3'] -= ECONOMY.REFINE_HELIUM_COST;
+  if (ship.cargo['Helium-3'] <= 0) delete ship.cargo['Helium-3'];
+  ship.cargoUsed -= ECONOMY.REFINE_HELIUM_COST;
+  ship.fuel = Math.min(SHIP.FUEL_MAX, ship.fuel + ECONOMY.REFINE_FUEL_GAIN);
+  return `Refined 2 Helium-3 into ${ECONOMY.REFINE_FUEL_GAIN} fuel`;
+}
+
+/** Patch hull plate with Bio-gel anywhere (field conversion, key G). */
 export function patchHull(state) {
   const ship = state.ship;
-  const damage = SHIP.hullMax - ship.hull;
-  if (damage <= 0.5 || ship.cargo.bio < 1) return 0;
-  const units = Math.min(Math.floor(ship.cargo.bio), Math.ceil(damage / STATION.repairHullPerBio));
-  if (units <= 0) return 0;
-  ship.cargo.bio -= units;
-  ship.hull = Math.min(SHIP.hullMax, ship.hull + units * STATION.repairHullPerBio);
-  logEntry(state, `Patched ${units * STATION.repairHullPerBio} hull with ${units} Bio-gel — hull ${Math.round(ship.hull)}%.`);
-  return units;
+  const have = ship.cargo['Bio-gel'] || 0;
+  if (have < ECONOMY.PATCH_BIOGEL_COST) return 'Need 2 Bio-gel to patch the hull';
+  if (ship.hull >= SHIP.HULL_MAX) return 'Hull already at full strength';
+  ship.cargo['Bio-gel'] -= ECONOMY.PATCH_BIOGEL_COST;
+  if (ship.cargo['Bio-gel'] <= 0) delete ship.cargo['Bio-gel'];
+  ship.cargoUsed -= ECONOMY.PATCH_BIOGEL_COST;
+  ship.hull = Math.min(SHIP.HULL_MAX, ship.hull + ECONOMY.PATCH_HULL_GAIN);
+  return `Patched ${ECONOMY.PATCH_HULL_GAIN} hull with 2 Bio-gel`;
 }
 
-/** What the hold is carrying, as "Ferrum 12 · Crystal 8" for the HUD. */
-export function cargoSummary(ship) {
-  return Object.entries(ship.cargo)
-    .filter(([, n]) => n >= 1)
-    .map(([key, n]) => `${RESOURCES[key].short} ${Math.floor(n)}`)
-    .join(' · ');
+/** Apply a salvage yield to the ship and stats. Returns the log line. */
+export function applySalvage(state, world) {
+  const yield_ = world.salvage;
+  const ship = state.ship;
+  if (yield_.kind === 'relic') {
+    state.relics.push(yield_.item);
+    state.stats.salvages += 1;
+    return `Salvaged relic — ${yield_.item} (${yield_.note})`;
+  }
+  if (yield_.kind === 'artifact') {
+    state.artifacts.push(yield_.item);
+    state.stats.salvages += 1;
+    if (world.name === 'Vault of Nine') {
+      ship.credits += 120;
+      state.stats.creditsEarned += 120;
+    }
+    return `Salvaged artifact — ${yield_.item} (${yield_.note})`;
+  }
+  // Haul: credits and ore straight into the hold and purse.
+  if (world.name === 'Whisper Anomaly') {
+    ship.credits += 150;
+    state.stats.creditsEarned += 150;
+    addOre(state, 'Xenonite', 10);
+    return 'Salvaged the Whisper Haul — 150 credits and 10 Xenonite';
+  }
+  ship.credits += 200;
+  state.stats.creditsEarned += 200;
+  addOre(state, 'Star Crystal', 12);
+  return "Salvaged the Smuggler's Hoard — 200 credits and 12 Star Crystal";
 }
 
-/** Whether the hold has room for more of anything. */
-export function holdHasRoom(ship) {
-  return cargoUsed(ship) < SHIP.cargoMax;
+/** Add ore to the hold if there is room; overflow is lost to the void. */
+function addOre(state, resource, qty) {
+  const room = SHIP.CARGO_MAX - state.ship.cargoUsed;
+  const take = Math.min(qty, Math.max(0, room));
+  if (take <= 0) return;
+  state.ship.cargo[resource] = (state.ship.cargo[resource] || 0) + take;
+  state.ship.cargoUsed += take;
 }

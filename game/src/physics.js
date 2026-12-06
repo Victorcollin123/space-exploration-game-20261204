@@ -1,317 +1,221 @@
-// Physics and rules: thrust with drift and inertia, gravity wells around gas giants, fuel
-// burn, mining, salvaging relics and artifacts, scanning, docking and the station economy,
-// hazards (asteroid belts, ion storms, solar flares) and the win/lose checks. No drawing and
-// no browser in here — step() advances one fixed step and returns what happened as bit flags.
-import { HARVEST, HAZARD, RESOURCES, SCAN, SHIP, STATION, WORLD } from './config.js';
-import { ARTIFACT_IDS, CHARTABLE, EVENT_ARTIFACT, EVENT_DAMAGE, EVENT_DISCOVER, EVENT_DOCK, EVENT_HARVEST, EVENT_LOSE, EVENT_REFINE, EVENT_RELIC, EVENT_SCAN, EVENT_WIN, RELIC_IDS, cargoUsed, logEntry, sectorAt } from './worldgen.js';
-import { buyFuel, holdHasRoom, patchHull, refineHelium, sellCargo, stationInReach } from './economy.js';
+// physics.js — ship motion: directional thrust and drift, the Ember Giant's
+// gravity well, world and rock collisions, and the range checks for
+// harvesting, docking and salvage. Pure functions over the game state.
 
-function clampSpeed(ship) {
-  const speed = Math.hypot(ship.vx, ship.vy);
-  if (speed > SHIP.maxSpeed) {
-    ship.vx = (ship.vx / speed) * SHIP.maxSpeed;
-    ship.vy = (ship.vy / speed) * SHIP.maxSpeed;
-  }
-  return speed;
+import { MAP, SHIP, RULES } from './config.js';
+
+/** Distance between two points. */
+export function distance(ax, ay, bx, by) {
+  return Math.hypot(ax - bx, ay - by);
 }
 
-function nearestBodyOfKind(state, kind) {
-  const ship = state.ship;
-  let best = null;
-  let bestDist = Infinity;
-  for (const body of state.bodies) {
-    if (kind && body.kind !== kind) continue;
-    const dist = Math.hypot(body.x - ship.x, body.y - ship.y);
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = body;
-    }
-  }
-  return { body: best, dist: bestDist };
-}
-
-function hurtHull(state, amount, cause) {
-  const ship = state.ship;
-  if (ship.invulnerable > 0 || state.won || state.lost) return 0;
-  ship.hull = Math.max(0, ship.hull - amount);
-  state.damageTaken += amount;
-  if (state.elapsed - state.lastDamageLog > 4) {
-    state.lastDamageLog = state.elapsed;
-    logEntry(state, `${cause} — hull ${Math.round(ship.hull)}%.`);
-  }
-  return EVENT_DAMAGE;
-}
-
-/** Steer toward a point: returns a thrust vector, braking as the ship closes in. */
-export function steerToward(ship, tx, ty) {
-  const dx = tx - ship.x;
-  const dy = ty - ship.y;
-  const dist = Math.hypot(dx, dy);
-  if (dist < 12) return { x: 0, y: 0 };
-  const speed = Math.hypot(ship.vx, ship.vy);
-  const want = Math.min(SHIP.maxSpeed, 60 + dist * 0.55);
-  const wantVx = (dx / dist) * want;
-  const wantVy = (dy / dist) * want;
-  const ax = wantVx - ship.vx;
-  const ay = wantVy - ship.vy;
-  const len = Math.hypot(ax, ay);
-  if (len < 1) return { x: 0, y: 0 };
-  return { x: ax / len, y: ay / len };
-}
-
-function applyThrust(ship, tx, ty, dt) {
-  if ((tx === 0 && ty === 0) || ship.fuel <= 0) {
-    ship.thrusting = false;
-    return;
-  }
-  const len = Math.hypot(tx, ty) || 1;
-  ship.vx += (tx / len) * SHIP.accel * dt;
-  ship.vy += (ty / len) * SHIP.accel * dt;
-  ship.angle = Math.atan2(ty, tx);
-  ship.fuel = Math.max(0, ship.fuel - SHIP.fuelBurn * dt);
-  ship.thrusting = true;
-}
-
-function pullGravity(state, dt) {
-  const ship = state.ship;
-  for (const body of state.bodies) {
-    if (!body.gravity) continue;
-    const dx = body.x - ship.x;
-    const dy = body.y - ship.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist < HAZARD.gravityRadius && dist > body.r + 20) {
-      const strength = HAZARD.gravityPull * (1 - dist / HAZARD.gravityRadius);
-      ship.vx += (dx / dist) * strength * dt;
-      ship.vy += (dy / dist) * strength * dt;
-    }
-  }
-}
-
-function checkDiscovery(state) {
-  const ship = state.ship;
-  let events = 0;
-  for (const body of state.bodies) {
-    if (body.visited || !body.revealed || body.kind === 'storm') continue;
-    const dist = Math.hypot(body.x - ship.x, body.y - ship.y);
-    if (dist < body.r + 60) {
-      body.visited = true;
-      state.charted += 1;
-      logEntry(state, `Charted ${body.name} (${sectorAt(body.x, body.y)}) — ${body.blurb}`);
-      events |= EVENT_DISCOVER;
-    }
-  }
-  return events;
-}
-
-function finishSalvage(state, target) {
-  const ship = state.ship;
-  target.yieldLeft = 0;
-  target.salvageProgress = 0;
-  if (target.resource === 'relic') {
-    ship.cargo.relic += 1;
-    state.relics += 1;
-    state.mined += 1;
-    logEntry(state, `Recovered a Relic Fragment at ${target.name} (${state.relics}/${RELIC_IDS.length}).`);
-    return EVENT_RELIC | EVENT_HARVEST;
-  }
-  state.artifacts += 1;
-  state.mined += 1;
-  logEntry(state, `Recovered an Artifact at ${target.name} (${state.artifacts}/${ARTIFACT_IDS.length}).`);
-  return EVENT_ARTIFACT | EVENT_HARVEST;
-}
-
-function runHarvest(state, harvesting, dt) {
-  const ship = state.ship;
-  ship.harvesting = false;
-  ship.harvestTarget = null;
-  if (!harvesting || state.won || state.lost) return 0;
-  let target = null;
-  let targetEdge = Infinity;
-  for (const body of state.bodies) {
-    if (!body.revealed || !body.resource || body.yieldLeft <= 0) continue;
-    const edge = Math.hypot(body.x - ship.x, body.y - ship.y) - body.r;
-    if (edge < HARVEST.range && edge < targetEdge) {
-      targetEdge = edge;
-      target = body;
-    }
-  }
-  if (!target) return 0;
-  ship.harvesting = true;
-  ship.harvestTarget = target;
-  if (!holdHasRoom(ship)) return 0;
-  if (target.resource === 'relic' || target.resource === 'artifact') {
-    target.salvageProgress += dt;
-    if (target.salvageProgress >= HARVEST.salvageSeconds) return finishSalvage(state, target);
-    return 0;
-  }
-  const amount = HARVEST.rate * dt;
-  const taken = Math.min(amount, target.yieldLeft, SHIP.cargoMax - cargoUsed(ship));
-  target.yieldLeft -= taken;
-  ship.cargo[target.resource] += taken;
-  state.mined += taken;
-  if (target.yieldLeft <= 0) {
-    logEntry(state, `${target.name} is mined out — ${RESOURCES[target.resource].name} exhausted here.`);
-  }
-  return EVENT_HARVEST;
-}
-
-function runScan(state) {
-  const ship = state.ship;
-  let events = 0;
-  let found = 0;
-  for (const body of state.bodies) {
-    if (body.revealed) continue;
-    const dist = Math.hypot(body.x - ship.x, body.y - ship.y);
-    if (dist < SCAN.radius) {
-      body.revealed = true;
-      found += 1;
-      logEntry(state, `Scan found ${body.name} (${sectorAt(body.x, body.y)}) — ${body.blurb}`);
-      events |= EVENT_DISCOVER;
-    }
-  }
-  if (found === 0) {
-    const unvisited = state.bodies.filter((b) => b.revealed && !b.visited);
-    if (unvisited.length > 0) {
-      let best = unvisited[0];
-      let bestDist = Infinity;
-      for (const body of unvisited) {
-        const dist = Math.hypot(body.x - ship.x, body.y - ship.y);
-        if (dist < bestDist) {
-          bestDist = dist;
-          best = body;
-        }
-      }
-      const resource = best.resource ? ` — ${RESOURCES[best.resource].name} there` : '';
-      logEntry(state, `Scan clear. Nearest uncharted world: ${best.name}, ${Math.round(bestDist)} km out${resource}.`);
-    } else {
-      logEntry(state, 'Scan clear. Every known world is charted.');
-    }
-  }
-  state.pings.push({ x: ship.x, y: ship.y, r: 0, max: SCAN.radius });
-  state.scans += 1;
-  return events | EVENT_SCAN;
-}
-
-function runDock(state) {
-  const reached = stationInReach(state);
-  if (!reached) return 0;
-  let events = 0;
-  if (sellCargo(state, reached.station.name) > 0) events |= EVENT_DOCK;
-  if (buyFuel(state, reached.station.name) > 0) events |= EVENT_DOCK;
-  return events;
-}
-
-function runRefine(state) {
-  const reached = stationInReach(state);
-  if (!reached) return 0;
-  return refineHelium(state) > 0 ? EVENT_REFINE : 0;
-}
-
-function runRepair(state) {
-  const reached = stationInReach(state);
-  if (!reached) return 0;
-  return patchHull(state) > 0 ? EVENT_DOCK : 0;
-}
-
-function runHazards(state, dt) {
-  const ship = state.ship;
-  let events = 0;
-  const speed = Math.hypot(ship.vx, ship.vy);
-  for (const belt of state.bodies.filter((b) => b.kind === 'belt')) {
-    if (Math.hypot(belt.x - ship.x, belt.y - ship.y) < belt.r && speed > HAZARD.beltMinSpeed) {
-      events |= hurtHull(state, HAZARD.beltDamage * (speed / SHIP.maxSpeed) * dt, `${belt.name} debris strikes the hull`);
-    }
-  }
-  for (const storm of state.bodies.filter((b) => b.kind === 'storm')) {
-    if (Math.hypot(storm.x - ship.x, storm.y - ship.y) < storm.r) {
-      events |= hurtHull(state, HAZARD.stormDamage * dt, `${storm.name} static burns the hull`);
-    }
-  }
-  state.flareTimer -= dt;
-  const giant = state.bodies.find((b) => b.id === 'ember-giant');
-  if (state.flareTimer < HAZARD.flareWarn && !state.flareWarned) {
-    state.flareWarned = true;
-    logEntry(state, 'Solar flare warning — Ember Giant is about to erupt. Clear the area.');
-  }
-  if (state.flareTimer <= 0) {
-    state.flareTimer = HAZARD.flarePeriod + (state.flareSeed() * 16);
-    state.flareWarned = false;
-    state.pings.push({ x: giant.x, y: giant.y, r: 0, max: HAZARD.flareRadius, flare: true });
-    if (Math.hypot(giant.x - ship.x, giant.y - ship.y) < HAZARD.flareRadius) {
-      events |= hurtHull(state, HAZARD.flareDamage, 'Solar flare from Ember Giant scorches the hull');
-    } else {
-      logEntry(state, 'A solar flare washes over Ember Giant. You were clear of it.');
-    }
-  }
-  return events;
-}
-
-function checkEnd(state) {
-  const ship = state.ship;
-  if (state.won || state.lost) return 0;
-  if (ship.hull <= 0) {
-    state.lost = true;
-    state.loseReason = 'Hull destroyed';
-    logEntry(state, 'Hull destroyed. The expedition ends here.');
-    return EVENT_LOSE;
-  }
-  if (ship.fuel <= 0 && Math.hypot(ship.vx, ship.vy) < 5) {
-    const { dist } = nearestBodyOfKind(state, 'station');
-    if (dist > 400) {
-      state.lost = true;
-      state.loseReason = 'Stranded — out of fuel, far from any station';
-      logEntry(state, 'Out of fuel, drifting far from any station. The expedition ends here.');
-      return EVENT_LOSE;
-    }
-  }
-  const beacon = state.bodies.find((b) => b.id === 'beacon');
-  const relicsDone = RELIC_IDS.every((id) => state.bodies.find((b) => b.id === id).yieldLeft === 0);
-  const artifactsDone = ARTIFACT_IDS.every((id) => state.bodies.find((b) => b.id === id).yieldLeft === 0);
-  if (state.charted >= CHARTABLE.length && relicsDone && artifactsDone && beacon.visited) {
-    state.won = true;
-    logEntry(state, 'Expedition complete — every world charted, every relic and artifact home, the Far Beacon reached.');
-    return EVENT_WIN;
-  }
-  return 0;
+/** Clamp a value into [min, max]. */
+export function clamp(v, min, max) {
+  return v < min ? min : v > max ? max : v;
 }
 
 /**
- * One fixed step. `control` is { thrustX, thrustY, harvest, scan, dock, refine, repair } —
- * from the player's keys and mouse, or from the screenshot autopilot. Returns event bit flags.
+ * Step the ship one frame. `thrust` is {x, y} in -1..1 from the keys or the
+ * autopilot; `dt` is seconds. Burns fuel, applies drag and gravity, and
+ * keeps the ship inside the map.
  */
-export function stepWorld(state, control, dt) {
+export function stepShip(state, thrust, dt) {
   const ship = state.ship;
-  if (state.won || state.lost) return 0;
-  let events = 0;
-  state.elapsed += dt;
-  if (ship.invulnerable > 0) ship.invulnerable = Math.max(0, ship.invulnerable - dt);
-  if (state.scanCooldown > 0) state.scanCooldown = Math.max(0, state.scanCooldown - dt);
+  const mag = Math.hypot(thrust.x, thrust.y);
 
-  applyThrust(ship, control.thrustX, control.thrustY, dt);
-  pullGravity(state, dt);
-  const drag = Math.max(0, 1 - SHIP.drag * dt);
-  ship.vx *= drag;
-  ship.vy *= drag;
-  clampSpeed(ship);
-  ship.x = Math.min(WORLD.width - 20, Math.max(20, ship.x + ship.vx * dt));
-  ship.y = Math.min(WORLD.height - 20, Math.max(20, ship.y + ship.vy * dt));
-  if ((ship.x <= 20 || ship.x >= WORLD.width - 20) && Math.abs(ship.vx) > 40) ship.vx *= -0.4;
-  if ((ship.y <= 20 || ship.y >= WORLD.height - 20) && Math.abs(ship.vy) > 40) ship.vy *= -0.4;
-
-  for (const ping of state.pings) ping.r += dt * 460;
-  state.pings = state.pings.filter((ping) => ping.r < ping.max);
-
-  events |= checkDiscovery(state);
-  events |= runHarvest(state, control.harvest, dt);
-  if (control.scan && state.scanCooldown <= 0 && ship.fuel > SCAN.fuelCost) {
-    ship.fuel -= SCAN.fuelCost;
-    state.scanCooldown = SCAN.cooldown;
-    events |= runScan(state);
+  if (mag > 0.01 && ship.fuel > 0 && !ship.docked) {
+    const nx = thrust.x / Math.max(1, mag);
+    const ny = thrust.y / Math.max(1, mag);
+    ship.vx += nx * SHIP.THRUST_ACCEL * dt;
+    ship.vy += ny * SHIP.THRUST_ACCEL * dt;
+    ship.fuel = Math.max(0, ship.fuel - SHIP.FUEL_BURN * dt);
+    ship.thrusting = true;
+  } else {
+    ship.thrusting = false;
   }
-  if (control.dock) events |= runDock(state);
-  if (control.refine) events |= runRefine(state);
-  if (control.repair) events |= runRepair(state);
-  events |= runHazards(state, dt);
-  events |= checkEnd(state);
-  return events;
+
+  applyGiantPull(state, dt);
+
+  const damp = Math.exp(-SHIP.DRAG * dt);
+  ship.vx *= damp;
+  ship.vy *= damp;
+
+  const speed = Math.hypot(ship.vx, ship.vy);
+  if (speed > SHIP.MAX_SPEED) {
+    ship.vx = (ship.vx / speed) * SHIP.MAX_SPEED;
+    ship.vy = (ship.vy / speed) * SHIP.MAX_SPEED;
+  }
+
+  ship.x += ship.vx * dt;
+  ship.y += ship.vy * dt;
+
+  // Soft map edge: bounce off the frontier's border instead of leaving it.
+  if (ship.x < 20) { ship.x = 20; ship.vx = Math.abs(ship.vx) * 0.5; }
+  if (ship.x > MAP.WIDTH - 20) { ship.x = MAP.WIDTH - 20; ship.vx = -Math.abs(ship.vx) * 0.5; }
+  if (ship.y < 20) { ship.y = 20; ship.vy = Math.abs(ship.vy) * 0.5; }
+  if (ship.y > MAP.HEIGHT - 20) { ship.y = MAP.HEIGHT - 20; ship.vy = -Math.abs(ship.vy) * 0.5; }
+
+  // The nose chases the direction of travel, so drift reads as drift.
+  if (speed > 24) {
+    const target = Math.atan2(ship.vy, ship.vx);
+    let diff = target - ship.angle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    ship.angle += clamp(diff, -SHIP.TURN_RATE * dt, SHIP.TURN_RATE * dt);
+  }
+
+  ship.speed = speed;
+}
+
+/** The Ember Giant drags the ship toward it inside its pull ring. */
+function applyGiantPull(state, dt) {
+  const giant = state.worlds.find((w) => w.name === 'Ember Giant');
+  if (!giant) return;
+  const ship = state.ship;
+  const d = distance(ship.x, ship.y, giant.x, giant.y);
+  if (d < RULES.GIANT_PULL_RADIUS && d > giant.radius + 6) {
+    const falloff = 1 - (d - giant.radius) / (RULES.GIANT_PULL_RADIUS - giant.radius);
+    const pull = RULES.GIANT_PULL * falloff * falloff;
+    ship.vx += ((giant.x - ship.x) / d) * pull * dt;
+    ship.vy += ((giant.y - ship.y) / d) * pull * dt;
+    state.giantPull = falloff;
+  } else {
+    state.giantPull = 0;
+  }
+}
+
+/**
+ * Bounce the ship off solid worlds (planets, moons, stations, the beacon).
+ * Returns hull damage taken, 0 when there was no hard impact.
+ */
+export function collideWorlds(state) {
+  const ship = state.ship;
+  let damage = 0;
+  if (state.impactCooldown > 0) return 0;
+  for (const world of state.worlds) {
+    if (world.kind === 'storm' || world.kind === 'belt') continue;
+    if (world.hidden && !world.detected) continue;
+    const d = distance(ship.x, ship.y, world.x, world.y);
+    const edge = world.radius + 9;
+    if (d < edge && d > 0.01) {
+      const nx = (ship.x - world.x) / d;
+      const ny = (ship.y - world.y) / d;
+      const into = ship.vx * nx + ship.vy * ny;
+      ship.x = world.x + nx * edge;
+      ship.y = world.y + ny * edge;
+      if (into < 0) {
+        ship.vx -= 1.6 * into * nx;
+        ship.vy -= 1.6 * into * ny;
+        const speed = Math.hypot(ship.vx, ship.vy);
+        if (speed > RULES.COLLIDE_SPEED) {
+          damage = Math.round((speed - RULES.COLLIDE_SPEED) / 14);
+          state.impactCooldown = RULES.IMPACT_COOLDOWN;
+        }
+      }
+    }
+  }
+  return damage;
+}
+
+/** Drift the belt rocks and bounce the ship off any it touches. Returns damage. */
+export function collideRocks(state, dt) {
+  const ship = state.ship;
+  let damage = 0;
+  for (const world of state.worlds) {
+    if (world.kind !== 'belt') continue;
+    for (const rock of world.rocks) {
+      rock.x += rock.vx * dt;
+      rock.y += rock.vy * dt;
+      const dx = rock.x - world.x;
+      const dy = rock.y - world.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > world.radius * 1.3) {
+        rock.vx = -rock.vx;
+        rock.vy = -rock.vy;
+      }
+      if (state.impactCooldown > 0) continue;
+      const d = distance(ship.x, ship.y, rock.x, rock.y);
+      if (d < rock.r + 8 && d > 0.01) {
+        const nx = (ship.x - rock.x) / d;
+        const ny = (ship.y - rock.y) / d;
+        ship.vx = nx * 130;
+        ship.vy = ny * 130;
+        damage = RULES.ROCK_HIT;
+        state.impactCooldown = RULES.IMPACT_COOLDOWN;
+      }
+    }
+  }
+  return damage;
+}
+
+/** Nearest world within `range` of the ship, or null. Hidden worlds count only once detected. */
+export function nearestWorld(state, range, kinds) {
+  let best = null;
+  let bestD = range;
+  for (const world of state.worlds) {
+    if (kinds && !kinds.includes(world.kind)) continue;
+    if (world.hidden && !world.detected) continue;
+    const d = distance(state.ship.x, state.ship.y, world.x, world.y) - world.radius;
+    if (d < bestD) {
+      bestD = d;
+      best = world;
+    }
+  }
+  return best;
+}
+
+/** True when the ship is close enough to dock at a station. */
+export function dockableStation(state) {
+  return nearestWorld(state, RULES.DOCK_RANGE, ['station']);
+}
+
+/** True when the ship is close enough to mine a world. */
+export function mineableWorld(state) {
+  const world = nearestWorld(state, RULES.HARVEST_RANGE, ['planet', 'moon', 'belt']);
+  if (!world || world.depleted || world.stock <= 0) return null;
+  return world;
+}
+
+/** True when the ship is close enough to run a salvage hold. */
+export function salvageableWorld(state) {
+  const world = nearestWorld(state, RULES.SALVAGE_RANGE, ['derelict', 'ruin', 'anomaly', 'cache']);
+  if (!world || !world.salvage || world.salvage.done) return null;
+  return world;
+}
+
+/** True when the ship is inside an ion storm. */
+export function insideStorm(state) {
+  for (const world of state.worlds) {
+    if (world.kind !== 'storm') continue;
+    if (distance(state.ship.x, state.ship.y, world.x, world.y) < world.radius) return world;
+  }
+  return null;
+}
+
+/**
+ * Harvest ore from a world for one frame. Returns units taken (0 when the
+ * hold is full, the world is dry, or the ship is out of range).
+ */
+export function harvestTick(state, world, dt) {
+  const ship = state.ship;
+  const room = SHIP.CARGO_MAX - ship.cargoUsed;
+  if (room <= 0 || world.stock <= 0) return 0;
+  const want = RULES.HARVEST_RATE * dt;
+  const take = Math.min(want, room, world.stock);
+  state.harvestCarry = (state.harvestCarry || 0) + take;
+  world.stock -= take;
+  if (world.stock <= 0) {
+    world.stock = 0;
+    world.depleted = true;
+  }
+  // Bank whole units as they accumulate so the cargo count stays integral.
+  const whole = Math.floor(state.harvestCarry);
+  if (whole > 0) {
+    state.harvestCarry -= whole;
+    ship.cargo[world.resource] = (ship.cargo[world.resource] || 0) + whole;
+    ship.cargoUsed += whole;
+    state.stats.oreMined += whole;
+    return whole;
+  }
+  return 0;
 }

@@ -1,97 +1,105 @@
-// Keyboard and pointer input. Held keys give a thrust vector; one-shot presses (start,
-// scan, dock, refine, repair, pause) are queued as bit flags and taken once by the loop, so
-// a press between two frames is never lost and never counted twice. A mouse click sets a
-// course: the ship steers itself toward that point until the player thrusts by hand.
+// input.js — keyboard and mouse state for the expedition.
+// Tracks held keys, just-pressed edges (cleared once per frame by the
+// main loop), and canvas clicks for the autopilot.
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-export const ACTION_SCAN = 4;
-export const ACTION_DOCK = 8;
-export const ACTION_REFINE = 16;
-export const ACTION_REPAIR = 32;
-
-const THRUST_KEYS = {
-  ArrowLeft: [-1, 0], KeyA: [-1, 0],
-  ArrowRight: [1, 0], KeyD: [1, 0],
-  ArrowUp: [0, -1], KeyW: [0, -1],
-  ArrowDown: [0, 1], KeyS: [0, 1],
-};
-const CONFIRM = new Set(['Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
-const SCAN_KEYS = new Set(['KeyE', 'Space']);
-const DOCK_KEYS = new Set(['KeyQ']);
-const REFINE_KEYS = new Set(['KeyF']);
-const REPAIR_KEYS = new Set(['KeyG']);
-const HARVEST_KEYS = new Set(['KeyH']);
-
-export function createInput(canvas) {
-  const held = new Set();
-  let actions = 0;
-  let course = null;
-  let harvestHeld = false;
-
-  window.addEventListener('keydown', (event) => {
-    if (event.code in THRUST_KEYS) held.add(event.code);
-    else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else if (SCAN_KEYS.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_SCAN;
-    } else if (DOCK_KEYS.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_DOCK;
-    } else if (REFINE_KEYS.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_REFINE;
-    } else if (REPAIR_KEYS.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_REPAIR;
-    } else if (HARVEST_KEYS.has(event.code)) harvestHeld = true;
-    else return;
-    event.preventDefault();
-  });
-  window.addEventListener('keyup', (event) => {
-    held.delete(event.code);
-    if (HARVEST_KEYS.has(event.code)) harvestHeld = false;
-  });
-  window.addEventListener('blur', () => {
-    held.clear();
-    harvestHeld = false;
-  });
-  canvas.addEventListener('pointerdown', (event) => {
-    const rect = canvas.getBoundingClientRect();
-    course = {
-      x: (event.clientX - rect.left) * (canvas.width / rect.width),
-      y: (event.clientY - rect.top) * (canvas.height / rect.height),
+export class Input {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.down = new Set();
+    this.hit = new Set();
+    this.clickPoint = null;
+    this.mouse = { x: 0, y: 0 };
+    this.onFirstGesture = null;
+    this._gestured = false;
+    this._onKeyDown = (e) => this._key(e, true);
+    this._onKeyUp = (e) => this._key(e, false);
+    this._onMouseDown = (e) => this._mouse(e);
+    this._onMouseMove = (e) => this._move(e);
+    this._onBlur = () => {
+      this.down.clear();
     };
-  });
+  }
 
-  return {
-    /** Held-key thrust vector, each component -1, 0 or 1. */
-    thrustKeys() {
-      let x = 0;
-      let y = 0;
-      for (const code of held) {
-        x += THRUST_KEYS[code][0];
-        y += THRUST_KEYS[code][1];
-      }
-      return { x: Math.max(-1, Math.min(1, x)), y: Math.max(-1, Math.min(1, y)) };
-    },
-    harvestHeld() {
-      return harvestHeld;
-    },
-    /** The clicked course point in canvas pixels, or null; cleared once the ship arrives. */
-    takeCourse() {
-      const taken = course;
-      course = null;
-      return taken;
-    },
-    clearCourse() {
-      course = null;
-    },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
-  };
+  attach() {
+    window.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('keyup', this._onKeyUp);
+    window.addEventListener('blur', this._onBlur);
+    this.canvas.addEventListener('mousedown', this._onMouseDown);
+    this.canvas.addEventListener('mousemove', this._onMouseMove);
+  }
+
+  _key(e, isDown) {
+    const gameKeys = [
+      'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space',
+      'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyE', 'KeyF', 'KeyG', 'KeyH',
+      'KeyQ', 'KeyP', 'Enter',
+    ];
+    if (gameKeys.includes(e.code)) e.preventDefault();
+    if (isDown) {
+      if (!e.repeat) this.hit.add(e.code);
+      this.down.add(e.code);
+    } else {
+      this.down.delete(e.code);
+    }
+    this._gesture();
+  }
+
+  _mouse(e) {
+    const rect = this.canvas.getBoundingClientRect();
+    const scaleX = this.canvas.width / Math.max(1, rect.width);
+    const scaleY = this.canvas.height / Math.max(1, rect.height);
+    this.clickPoint = {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+    this._gesture();
+  }
+
+  _move(e) {
+    const rect = this.canvas.getBoundingClientRect();
+    const scaleX = this.canvas.width / Math.max(1, rect.width);
+    const scaleY = this.canvas.height / Math.max(1, rect.height);
+    this.mouse.x = (e.clientX - rect.left) * scaleX;
+    this.mouse.y = (e.clientY - rect.top) * scaleY;
+  }
+
+  _gesture() {
+    if (!this._gestured) {
+      this._gestured = true;
+      if (this.onFirstGesture) this.onFirstGesture();
+    }
+  }
+
+  /** True while the key is held down. */
+  held(code) {
+    return this.down.has(code);
+  }
+
+  /** True only on the frame the key went down. */
+  pressed(code) {
+    return this.hit.has(code);
+  }
+
+  /** Directional thrust vector from WASD / arrows, -1..1 per axis. */
+  thrustVector() {
+    let x = 0;
+    let y = 0;
+    if (this.held('KeyA') || this.held('ArrowLeft')) x -= 1;
+    if (this.held('KeyD') || this.held('ArrowRight')) x += 1;
+    if (this.held('KeyW') || this.held('ArrowUp')) y -= 1;
+    if (this.held('KeyS') || this.held('ArrowDown')) y += 1;
+    return { x, y };
+  }
+
+  /** Consume the click from this frame, if any. Returns {x, y} or null. */
+  takeClick() {
+    const point = this.clickPoint;
+    this.clickPoint = null;
+    return point;
+  }
+
+  /** Clear per-frame edges. Called once per frame by the main loop. */
+  endFrame() {
+    this.hit.clear();
+  }
 }

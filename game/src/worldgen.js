@@ -1,192 +1,194 @@
-// The chart itself: six sectors, twenty-seven named bodies — planets, moons, three stations,
-// two asteroid belts, two storms, three derelicts, two ruins, two hidden anomalies, two hidden
-// caches and the Far Beacon — plus the seeded starfield and nebulae behind them. The layout is
-// placed by hand, so the map is a designed place and not noise; only the decorative stars,
-// nebulae and belt rocks use the seed.
-import { RESOURCES, SECTORS, SHIP, WORLD } from './config.js';
+// worldgen.js — builds the frontier from a seed: six sectors, 28 chartable
+// worlds plus the Far Beacon, the starfield, nebulae and belt rocks.
+// Positions are hand-placed per sector (a designed map, not a scatter),
+// with a small seeded jitter so seed 1 is the canonical chart.
 
-/**
- * Every body on the chart. `hidden` bodies exist but stay invisible until a scan finds them.
- * `pattern` tells the renderer how the surface reads: bands, craters, rings, swirls or glow.
- * `yield` is how many units of `resource` can be mined there; relic and artifact bodies are
- * salvaged instead, one prize each, by holding H beside them.
- */
-export const BODY_DEFS = [
-  { id: 'halcyon', name: 'Port Halcyon', kind: 'station', sector: 'Ember Reach', x: 320, y: 320, r: 48, blurb: 'Fuel, trade and repairs. Your expedition starts here.' },
-  { id: 'cinder', name: 'Cinder', kind: 'planet', sector: 'Ember Reach', x: 700, y: 560, r: 72, resource: 'ferrum', yield: 16, colour: '#c65b2e', pattern: 'craters', blurb: 'A scorched foundry world, rich in Ferrum Ore.' },
-  { id: 'ashmoon', name: 'Ashmoon', kind: 'moon', sector: 'Ember Reach', x: 1020, y: 260, r: 36, resource: 'helium', yield: 12, colour: '#9fb4c8', pattern: 'craters', blurb: 'A pale moon with cold traps of Helium-3.' },
-  { id: 'ferrum-belt', name: 'Ferrum Belt', kind: 'belt', sector: 'Ember Reach', x: 1080, y: 680, r: 130, resource: 'ferrum', yield: 22, colour: '#8a6a4a', pattern: 'rocks', blurb: 'A grinding belt of iron rock. Fast flight here shreds hull.' },
-  { id: 'verdant', name: 'Verdant', kind: 'planet', sector: 'Ember Reach', x: 560, y: 150, r: 82, resource: 'bio', yield: 14, colour: '#4da96b', pattern: 'swirls', blurb: 'A green world dripping with Bio-gel.' },
-  { id: 'brine', name: 'Brine', kind: 'planet', sector: 'Violet Deep', x: 1560, y: 300, r: 66, resource: 'voidsalt', yield: 12, colour: '#e8e0c8', pattern: 'bands', blurb: 'Salt flats under a thin sky. Void Salt crusts the shore.' },
-  { id: 'kestrel', name: 'Wreck of the Kestrel', kind: 'derelict', sector: 'Violet Deep', x: 1900, y: 600, r: 30, resource: 'relic', yield: 1, colour: '#ffd76a', blurb: 'A dead survey ship. Something still glints in the hold.' },
-  { id: 'azure', name: 'Azure', kind: 'planet', sector: 'Violet Deep', x: 2150, y: 340, r: 78, resource: 'crystal', yield: 14, colour: '#3f8fd2', pattern: 'swirls', blurb: 'An ocean world where Star Crystal grows like coral.' },
-  { id: 'frostfall', name: 'Frostfall', kind: 'moon', sector: 'Violet Deep', x: 2300, y: 640, r: 40, resource: 'helium', yield: 12, colour: '#cfe8ff', pattern: 'craters', blurb: 'An ice moon, venting Helium-3 from its cracks.' },
-  { id: 'tern', name: 'Relay Station Tern', kind: 'station', sector: 'Violet Deep', x: 2050, y: 120, r: 46, blurb: 'A lonely relay. Fuel, trade and repairs, far from home.' },
-  { id: 'glimmer', name: 'Glimmer Shoals', kind: 'planet', sector: 'Glimmer Shoals', x: 2720, y: 320, r: 74, resource: 'crystal', yield: 14, colour: '#5ec8c0', pattern: 'bands', blurb: 'Shallow seas of glass. Star Crystal under the waves.' },
-  { id: 'ivo', name: 'Ivo', kind: 'moon', sector: 'Glimmer Shoals', x: 3100, y: 580, r: 34, resource: 'helium', yield: 10, colour: '#b8c8e8', pattern: 'craters', blurb: 'A small moon, humming with trapped Helium-3.' },
-  { id: 'rustmoon', name: 'Rustmoon', kind: 'moon', sector: 'Glimmer Shoals', x: 3300, y: 240, r: 38, resource: 'ferrum', yield: 12, colour: '#a85a3a', pattern: 'craters', blurb: 'A rust-red moon, its craters full of Ferrum Ore.' },
-  { id: 'aurel', name: 'Ruins of Aurel', kind: 'ruin', sector: 'Glimmer Shoals', x: 2900, y: 660, r: 32, resource: 'artifact', yield: 1, colour: '#e8a7ff', blurb: 'Broken arches older than any chart. An artifact waits in the dust.' },
-  { id: 'ember-giant', name: 'Ember Giant', kind: 'planet', sector: 'Far Reaches', x: 700, y: 1150, r: 112, resource: 'crystal', yield: 18, colour: '#d2543a', pattern: 'rings', gravity: true, blurb: 'A gas giant hugging its star. Solar flares scour this space, and its pull drags ships in.' },
-  { id: 'ion-storm', name: 'Ion Storm', kind: 'storm', sector: 'Far Reaches', x: 350, y: 1450, r: 135, colour: '#b78cff', blurb: 'Charged weather. It eats hull and scrambles the scanner.' },
-  { id: 'singing', name: 'The Singing Anomaly', kind: 'anomaly', sector: 'Far Reaches', x: 1050, y: 1420, r: 28, resource: 'relic', yield: 1, colour: '#e8a7ff', hidden: true, blurb: 'It hums in a key no instrument knows. A relic hides inside.' },
-  { id: 'pell', name: 'Pell', kind: 'planet', sector: 'Far Reaches', x: 950, y: 1000, r: 64, resource: 'bio', yield: 12, colour: '#7fb84d', pattern: 'swirls', blurb: 'A marsh world. Bio-gel pools in the shallows.' },
-  { id: 'karst', name: 'Karst', kind: 'planet', sector: 'Hollow Verge', x: 1500, y: 1150, r: 70, resource: 'xenonite', yield: 10, colour: '#ff9ad5', pattern: 'craters', blurb: 'Pink crystal badlands. Xenonite, the rarest ore on the chart.' },
-  { id: 'shatter-belt', name: 'Shatter Belt', kind: 'belt', sector: 'Hollow Verge', x: 1900, y: 1400, r: 120, resource: 'xenonite', yield: 8, colour: '#6a5a8a', pattern: 'rocks', blurb: 'A shattered world, still falling apart. Xenonite glints in the shards.' },
-  { id: 'vesper', name: 'Derelict Ark Vesper', kind: 'derelict', sector: 'Hollow Verge', x: 2150, y: 1050, r: 34, resource: 'relic', yield: 1, colour: '#ffd76a', blurb: 'A generation ark, silent for a century. Its vault is still sealed.' },
-  { id: 'mire', name: 'Outpost Mire', kind: 'station', sector: 'Hollow Verge', x: 1750, y: 950, r: 46, blurb: 'A muddy little outpost. Fuel, trade and repairs at the edge of the Verge.' },
-  { id: 'monolith', name: 'Basalt Monolith', kind: 'ruin', sector: 'The Pale', x: 2700, y: 1150, r: 30, resource: 'artifact', yield: 1, colour: '#e8a7ff', blurb: 'A single black stone, warm to the touch. An artifact hums inside it.' },
-  { id: 'tarn', name: 'Tarn', kind: 'planet', sector: 'The Pale', x: 3050, y: 1400, r: 68, resource: 'xenonite', yield: 10, colour: '#c77dff', pattern: 'bands', blurb: 'A violet world. Xenonite veins run under its ice.' },
-  { id: 'pale-gale', name: 'Pale Gale', kind: 'storm', sector: 'The Pale', x: 3350, y: 1100, r: 130, colour: '#9fd4ff', blurb: 'A cold gale of charged dust. It strips hull paint and patience alike.' },
-  { id: 'quiet', name: 'The Quiet', kind: 'anomaly', sector: 'The Pale', x: 2900, y: 1750, r: 28, resource: 'artifact', yield: 1, colour: '#e8a7ff', hidden: true, blurb: 'A patch of space where the stars go silent. Something waits in the quiet.' },
-  { id: 'hoard', name: "Smuggler's Hoard", kind: 'cache', sector: 'The Pale', x: 3300, y: 1700, r: 26, resource: 'xenonite', yield: 14, colour: '#ff9ad5', hidden: true, blurb: "A smuggler's stash, buried in the dark. Only a scan finds it." },
-  { id: 'veiled', name: 'The Veiled Cache', kind: 'cache', sector: 'Far Reaches', x: 420, y: 1750, r: 26, resource: 'crystal', yield: 18, colour: '#b78cff', hidden: true, blurb: "A smuggler's cache, buried in the dark. Only a scan finds it." },
-  { id: 'hollow-comet', name: 'The Hollow Comet', kind: 'derelict', sector: 'Far Reaches', x: 700, y: 1850, r: 30, resource: 'relic', yield: 1, colour: '#ffd76a', blurb: 'A comet with a door in it. Someone built a vault inside.' },
-  { id: 'beacon', name: 'The Far Beacon', kind: 'beacon', sector: 'The Pale', x: 3550, y: 1950, r: 42, blurb: 'The end of the chart. Reach it with the expedition complete.' },
+import { MAP, SECTORS, SECTOR_SIZE, RESOURCES } from './config.js';
+import { makeRng, rollFloat, rollInt } from './random.js';
+
+// kind, name, sector index, x, y, radius, colour, resource (mineables), stock
+// Sector indices: 0 Ember Reach, 1 Violet Deep, 2 Hollow Drift,
+//                 3 Glimmer Shoals, 4 Far Reaches, 5 Deep Space.
+const CHART = [
+  // Ember Reach — the home sector, where the expedition launches.
+  ['station', 'Port Halcyon', 0, 420, 380, 46, '#ffd76a', null, 0],
+  ['planet', 'Ember Giant', 0, 950, 700, 66, '#ff7a3c', 'Helium-3', 34],
+  ['planet', 'Brine', 0, 350, 1050, 40, '#3fae8a', 'Bio-gel', 26],
+  ['moon', 'Cinderlock', 0, 1250, 1150, 26, '#b0653a', 'Ferrum', 30],
+  ['belt', 'Ferrum Belt', 0, 1300, 350, 58, '#c98f5a', 'Ferrum', 38],
+  // Violet Deep — crystal country.
+  ['planet', 'Azure', 1, 2050, 450, 44, '#4a90e2', 'Void Salt', 28],
+  ['planet', 'Frostfall', 1, 2600, 900, 42, '#cfe8ff', 'Helium-3', 26],
+  ['moon', 'Ivo', 1, 2900, 400, 24, '#b678ff', 'Star Crystal', 22],
+  ['storm', 'Storm Anvil', 1, 2300, 1250, 74, '#b678ff', null, 0],
+  ['derelict', 'Derelict Ark Vesper', 1, 2850, 1300, 30, '#9aa7bd', null, 0],
+  // Hollow Drift — xenonite lanes and the last derelict.
+  ['planet', 'Sable', 2, 3600, 500, 44, '#5a4a6a', 'Xenonite', 24],
+  ['moon', 'Hollowmere', 2, 4500, 450, 24, '#8a7a5a', 'Relic Fragments', 20],
+  ['belt', 'Shatterfield Belt', 2, 3900, 1300, 60, '#5affd8', 'Xenonite', 32],
+  ['derelict', 'Husk of the Lantern', 2, 4450, 1200, 30, '#9aa7bd', null, 0],
+  // Glimmer Shoals — old wreck-fields and a smuggler's stash.
+  ['station', 'Anchorage Voss', 3, 500, 2100, 46, '#ffd76a', null, 0],
+  ['planet', 'Glimmer Shoals', 3, 900, 2400, 48, '#ffd76a', 'Star Crystal', 30],
+  ['moon', 'Rustmoon', 3, 1300, 1950, 26, '#a8542f', 'Ferrum', 28],
+  ['ruin', 'Ruins of Aurel', 3, 700, 2900, 34, '#d8c9a3', null, 0],
+  ['cache', "Smuggler's Hoard", 3, 1450, 2750, 18, '#8affc1', null, 0],
+  // Far Reaches — long hauls, big payoffs.
+  ['station', 'Relay Meridian', 4, 2100, 2050, 46, '#ffd76a', null, 0],
+  ['planet', 'Pale Gale', 4, 2600, 2400, 46, '#a8c8e8', 'Helium-3', 30],
+  ['planet', 'Tideglass', 4, 2950, 1850, 38, '#5ad8c8', 'Void Salt', 24],
+  ['derelict', 'Wreck of the Kestrel', 4, 1800, 2800, 30, '#9aa7bd', null, 0],
+  ['storm', 'Veil Tempest', 4, 2400, 2950, 72, '#7fd4ff', null, 0],
+  // Deep Space — the edge, where the Beacon waits.
+  ['ruin', 'Monoliths of Thren', 5, 3600, 2100, 34, '#d8c9a3', null, 0],
+  ['anomaly', 'The Quiet', 5, 4200, 1900, 22, '#e8b6ff', null, 0],
+  ['anomaly', 'Whisper Anomaly', 5, 4550, 2500, 22, '#b678ff', null, 0],
+  ['cache', 'Vault of Nine', 5, 3500, 2800, 18, '#8affc1', null, 0],
 ];
 
-/** Bodies that count toward "chart all worlds". Storms are weather, not worlds. */
-export const CHARTABLE = BODY_DEFS.filter((b) => b.kind !== 'storm');
-export const RELIC_IDS = BODY_DEFS.filter((b) => b.resource === 'relic').map((b) => b.id);
-export const ARTIFACT_IDS = BODY_DEFS.filter((b) => b.resource === 'artifact').map((b) => b.id);
+// The Far Beacon stands apart: it is the destination, not one of the 28.
+const BEACON = ['beacon', 'Far Beacon', 5, 4400, 3000, 30, '#ffd76a'];
 
-export const EVENT_DISCOVER = 1;
-export const EVENT_HARVEST = 2;
-export const EVENT_RELIC = 4;
-export const EVENT_SCAN = 8;
-export const EVENT_DAMAGE = 16;
-export const EVENT_WIN = 32;
-export const EVENT_LOSE = 64;
-export const EVENT_DOCK = 128;
-export const EVENT_ARTIFACT = 256;
-export const EVENT_REFINE = 512;
+// What a salvage hold recovers at each wreck, ruin, anomaly and cache.
+// Four relics (3 derelicts + The Quiet) and three artifacts (2 ruins + the
+// Vault) match the expedition objectives exactly.
+const SALVAGE_YIELDS = {
+  'Derelict Ark Vesper': { kind: 'relic', item: 'Vesper Star Chart', note: 'a star chart older than the lanes' },
+  'Wreck of the Kestrel': { kind: 'relic', item: 'Kestrel Flight Recorder', note: 'its last flight, still warm' },
+  'Husk of the Lantern': { kind: 'relic', item: 'Lantern Core', note: 'a cold light that never went out' },
+  'The Quiet': { kind: 'relic', item: 'Quiet Signal', note: 'a signal that answers back' },
+  'Ruins of Aurel': { kind: 'artifact', item: 'Aurel Sun Disk', note: 'a disk that drinks starlight' },
+  'Monoliths of Thren': { kind: 'artifact', item: 'Thren Monolith Shard', note: 'a shard that hums in four tones' },
+  'Vault of Nine': { kind: 'artifact', item: 'Ninefold Key', note: 'a key with nine teeth, and 120 credits' },
+  'Whisper Anomaly': { kind: 'haul', item: 'Whisper Haul', note: '150 credits and 10 Xenonite, sealed tight' },
+  "Smuggler's Hoard": { kind: 'haul', item: "Smuggler's Hoard", note: '200 credits and 12 Star Crystal' },
+};
 
-function makeStars(random) {
-  const stars = [];
-  for (let i = 0; i < 640; i += 1) {
-    stars.push({
-      x: random() * WORLD.width,
-      y: random() * WORLD.height,
-      r: 0.6 + random() * 1.7,
-      twinkle: random() * Math.PI * 2,
-      warm: random() < 0.25,
+/** Sector record for a map position. */
+export function sectorAt(x, y) {
+  const col = Math.max(0, Math.min(2, Math.floor(x / SECTOR_SIZE)));
+  const row = Math.max(0, Math.min(1, Math.floor(y / SECTOR_SIZE)));
+  return SECTORS[row * 3 + col];
+}
+
+/** Build the whole frontier for a seed. Returns { worlds, stars, nebulae }. */
+export function buildFrontier(seed) {
+  const rng = makeRng(seed);
+  const worlds = [];
+
+  for (const row of CHART) {
+    const [kind, name, sectorIdx, bx, by, radius, color, resource, stock] = row;
+    const sector = SECTORS[sectorIdx];
+    const jitter = 26;
+    worlds.push({
+      id: worlds.length,
+      kind,
+      name,
+      sector: sector.name,
+      x: Math.round(bx + rollFloat(rng, -jitter, jitter)),
+      y: Math.round(by + rollFloat(rng, -jitter, jitter)),
+      radius,
+      color,
+      resource,
+      stock,
+      maxStock: stock,
+      hidden: kind === 'anomaly' || kind === 'cache',
+      detected: kind !== 'anomaly' && kind !== 'cache',
+      charted: false,
+      depleted: false,
+      salvage: SALVAGE_YIELDS[name] ? { ...SALVAGE_YIELDS[name], done: false, progress: 0 } : null,
+      rocks: kind === 'belt' ? scatterRocks(rng, bx, by, radius) : [],
+      spin: rollFloat(rng, 0, Math.PI * 2),
     });
+  }
+
+  const beaconRow = BEACON;
+  worlds.push({
+    id: worlds.length,
+    kind: beaconRow[0],
+    name: beaconRow[1],
+    sector: SECTORS[beaconRow[2]].name,
+    x: beaconRow[3],
+    y: beaconRow[4],
+    radius: beaconRow[5],
+    color: beaconRow[6],
+    resource: null,
+    stock: 0,
+    maxStock: 0,
+    hidden: false,
+    detected: true,
+    charted: false,
+    depleted: false,
+    salvage: null,
+    rocks: [],
+    spin: 0,
+  });
+
+  return {
+    worlds,
+    stars: scatterStars(rng),
+    nebulae: scatterNebulae(rng),
+  };
+}
+
+/** Drifting rocks inside an asteroid belt. */
+function scatterRocks(rng, cx, cy, beltRadius) {
+  const rocks = [];
+  const count = 42;
+  for (let i = 0; i < count; i++) {
+    const angle = rollFloat(rng, 0, Math.PI * 2);
+    const dist = rollFloat(rng, beltRadius * 0.35, beltRadius * 1.25);
+    rocks.push({
+      x: cx + Math.cos(angle) * dist,
+      y: cy + Math.sin(angle) * dist,
+      r: rollFloat(rng, 5, 13),
+      vx: rollFloat(rng, -7, 7),
+      vy: rollFloat(rng, -7, 7),
+      shade: rollInt(rng, 90, 170),
+    });
+  }
+  return rocks;
+}
+
+/** Three parallax layers of stars across the whole map. */
+function scatterStars(rng) {
+  const stars = [];
+  for (let layer = 0; layer < 3; layer++) {
+    const count = [260, 170, 90][layer];
+    for (let i = 0; i < count; i++) {
+      stars.push({
+        x: rollFloat(rng, 0, MAP.WIDTH),
+        y: rollFloat(rng, 0, MAP.HEIGHT),
+        layer,
+        size: rollFloat(rng, 0.6, layer === 2 ? 2.4 : 1.6),
+        twinkle: rollFloat(rng, 0, Math.PI * 2),
+        warm: rng() < 0.22,
+      });
+    }
   }
   return stars;
 }
 
-function makeNebulae(random) {
-  const nebulae = [];
-  const hues = ['#1c2a55', '#3a1c55', '#123a3a', '#552a1c', '#2a1c3a', '#1c3a2a'];
-  for (let i = 0; i < 12; i += 1) {
-    nebulae.push({
-      x: random() * WORLD.width,
-      y: random() * WORLD.height,
-      r: 280 + random() * 340,
-      colour: hues[i % hues.length],
-    });
+/** Soft coloured nebula blobs, one or two per sector. */
+function scatterNebulae(rng) {
+  const blobs = [];
+  const tones = ['#3a2a6e', '#14324a', '#4a2a1a', '#1a4a3a', '#5a2a3a', '#2a3a5a'];
+  for (let i = 0; i < SECTORS.length; i++) {
+    const s = SECTORS[i];
+    const n = rollInt(rng, 1, 2);
+    for (let k = 0; k < n; k++) {
+      blobs.push({
+        x: s.col * SECTOR_SIZE + rollFloat(rng, 250, SECTOR_SIZE - 250),
+        y: s.row * SECTOR_SIZE + rollFloat(rng, 250, SECTOR_SIZE - 250),
+        r: rollFloat(rng, 320, 560),
+        color: tones[i],
+      });
+    }
   }
-  return nebulae;
+  return blobs;
 }
 
-function makeBodies() {
-  return BODY_DEFS.map((def) => ({
-    ...def,
-    yieldLeft: def.yield ?? 0,
-    visited: false,
-    revealed: !def.hidden,
-    salvageProgress: 0,
-    rocks: def.kind === 'belt' ? Array.from({ length: 54 }, (_, i) => ({
-      angle: (i / 54) * Math.PI * 2,
-      dist: 0.3 + ((i * 37) % 100) / 100 * 0.65,
-      size: 3 + ((i * 13) % 9),
-    })) : [],
-  }));
-}
-
-export function createWorld(random) {
-  const state = {
-    ship: null,
-    bodies: [],
-    stars: makeStars(random),
-    nebulae: makeNebulae(random),
-    log: [],
-    elapsed: 0,
-    flareTimer: 40,
-    flareWarned: false,
-    scanCooldown: 0,
-    pings: [],
-    course: null,
-    won: false,
-    lost: false,
-    loseReason: '',
-    charted: 0,
-    relics: 0,
-    artifacts: 0,
-    creditsEarned: 0,
-    mined: 0,
-    scans: 0,
-    damageTaken: 0,
-    lastDamageLog: -99,
-    flareSeed: random,
-  };
-  resetWorld(state);
-  return state;
-}
-
-export function resetWorld(state) {
-  state.ship = {
-    x: 320, y: 400, vx: 0, vy: 0, angle: -Math.PI / 2,
-    fuel: SHIP.fuelMax, hull: SHIP.hullMax,
-    cargo: { ferrum: 0, helium: 0, crystal: 0, bio: 0, voidsalt: 0, xenonite: 0, relic: 0 },
-    credits: SHIP.startCredits,
-    thrusting: false, harvesting: false, harvestTarget: null, invulnerable: 0,
-  };
-  state.bodies = makeBodies();
-  state.log = [];
-  state.elapsed = 0;
-  state.flareTimer = 40;
-  state.flareWarned = false;
-  state.scanCooldown = 0;
-  state.pings = [];
-  state.course = null;
-  state.won = false;
-  state.lost = false;
-  state.loseReason = '';
-  state.charted = 0;
-  state.relics = 0;
-  state.artifacts = 0;
-  state.creditsEarned = 0;
-  state.mined = 0;
-  state.scans = 0;
-  state.damageTaken = 0;
-  state.lastDamageLog = -99;
-}
-
-/** Mission clock: "SOL 3 · 12:41" from elapsed seconds. */
-export function missionClock(elapsed) {
-  const sol = 1 + Math.floor(elapsed / 100);
-  const within = elapsed % 100;
-  const mm = String(Math.floor(within / 60)).padStart(2, '0');
-  const ss = String(Math.floor(within % 60)).padStart(2, '0');
-  return `SOL ${sol} · ${mm}:${ss}`;
-}
-
-export function cargoUsed(ship) {
-  return Object.values(ship.cargo).reduce((sum, n) => sum + n, 0);
-}
-
-export function cargoValue(ship) {
-  return Object.entries(ship.cargo).reduce((sum, [key, n]) => sum + Math.floor(n) * RESOURCES[key].price, 0);
-}
-
-export function logEntry(state, text) {
-  state.log.push({ clock: missionClock(state.elapsed), text });
-  if (state.log.length > 48) state.log.shift();
-}
-
-export function sectorAt(x, y) {
-  for (const sector of SECTORS) {
-    if (x >= sector.x && x < sector.x + sector.width && y >= sector.y && y < sector.y + sector.height) return sector.name;
-  }
-  return 'Deep Space';
+/** Resource metadata for a world's yield, or null. */
+export function resourceInfo(name) {
+  return RESOURCES[name] || null;
 }

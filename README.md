@@ -1,50 +1,64 @@
-# space-exploration-game-20261204
+# Starfall Frontier II
 
-[![make.fun bounty](https://make.fun/badge/best-space-exploration-game-20261204-1200.svg)](https://make.fun/bounty/best-space-exploration-game-20261204-1200)
-[![rank](https://make.fun/badge/best-space-exploration-game-20261204-1200/Victorcollin123/space-exploration-game-20261204/rank.svg)](https://make.fun/bounty/best-space-exploration-game-20261204-1200)
-[![reward](https://make.fun/badge/best-space-exploration-game-20261204-1200/Victorcollin123/space-exploration-game-20261204/reward.svg)](https://make.fun/bounty/best-space-exploration-game-20261204-1200)
+![bounty](https://make.fun/badge/best-space-exploration-game-20261204-1200.svg)
+![rank](https://make.fun/badge/best-space-exploration-game-20261204-1200/Victorcollin123/space-exploration-game-20261204/rank.svg)
+![reward](https://make.fun/badge/best-space-exploration-game-20261204-1200/Victorcollin123/space-exploration-game-20261204/reward.svg)
 
-**Starfall Frontier II** — a solo space exploration game. You are the only ship of a small
-expedition, charting six sectors of uncharted space: 28 worlds to visit, 7 resources to mine,
-hidden sites only a scanner can find, 4 relics and 3 artifacts to recover, and the Far Beacon
-waiting at the end of the chart.
+A complete, original space exploration game for the [best space exploration game bounty](https://make.fun/bounty/best-space-exploration-game-20261204-1200). One ship, six sectors, twenty-eight worlds — chart them all, salvage the wrecks, and reach the Far Beacon.
 
-## What is in the expedition
+## What is in this expedition
 
-- **6 sectors, 28 worlds to chart** — planets, moons, three stations, two asteroid belts, two
-  ion storms, three derelict ships, two ruins, hidden anomalies and smugglers' caches, and the
-  Far Beacon, each with its own look and story in the discovery log.
-- **7 resources to mine** — Ferrum Ore, Helium-3, Star Crystal, Bio-gel, Void Salt, Xenonite
-  and Relic Fragments. Hold H near a body to harvest; sell at stations for credits.
-- **A station economy with real choices** — refuel for credits, refine Helium-3 into fuel (F),
-  patch hull with Bio-gel (G). Fuel and hull decide which route you can afford.
-- **A scanner that answers** — press E and a sonar ping reveals hidden sites within range, or
-  points you at the nearest uncharted world and names what it holds.
-- **Salvage, not just mining** — derelicts, ruins and anomalies give up relics and artifacts
-  only after a five-second salvage hold, while gravity wells, belts, storms and solar flares
-  from Ember Giant eat your hull.
-- **A discovery log** — every first visit and find is recorded against the mission clock
-  (sols), alongside objectives, cargo, cargo value, credits and a live minimap in the HUD.
-- **Win and lose states** — complete the expedition by charting every world, recovering all
-  4 relics and all 3 artifacts, and reaching the Far Beacon; lose it by destroying your hull
-  or drifting out of fuel far from any station.
-- **Feel** — thrust with drift and inertia and a visible drift trail, click to set a course,
-  a ship you can pick out at a glance, and synthesised WebAudio sound only (thrust hum, scan
-  ping, discovery chime, salvage fanfare, ambient pad) — no audio files, no external assets,
-  no network at runtime.
+- **6 sectors, 28 worlds to chart — plus the Far Beacon:** Ember Reach, Violet Deep, Hollow Drift, Glimmer Shoals, Far Reaches, Deep Space
+- **7 resources:** Ferrum, Helium-3, Star Crystal, Bio-gel, Void Salt, Xenonite, Relic Fragments
+- **Hidden anomalies and caches:** only the scanner finds them
+- **Station economy:** sell ore, buy fuel, repair hull at Port Halcyon, Anchorage Voss and Relay Meridian
+- **Gravity wells, ion storms, asteroid belts, solar flares:** the Ember Giant pulls, storms drain hull, flares scorch whole sectors
+- **Salvage 4 relics and 3 artifacts** from derelicts, ruins, anomalies and caches
+- **Discovery log, objectives, live minimap, SOL mission clock**
+- **Synthesized WebAudio sound:** thrust hum, scan ping, harvest tick, salvage fanfare, win chord — no audio files
 
-## Run it
+## How to play
+
+Serve the game and open it in a desktop browser:
 
 ```sh
 node serve.ts
+# open http://localhost:8080
 ```
 
-Then open http://localhost:8080 in desktop Chrome. WASD or arrow keys thrust, click to set a
-course, E scans, H (hold) harvests and salvages, Q docks and trades at a station, F refines
-Helium-3 to fuel, G patches hull with Bio-gel, P pauses, Enter starts.
+| Key | Action |
+| --- | --- |
+| WASD / arrows | Thrust (burns fuel, ship drifts) |
+| Click | Set an autopilot course |
+| E | Scan — names the nearest world, reveals hidden things |
+| H (hold) | Harvest a nearby mineable world until it is mined out |
+| Q | Dock at a station / undock (S sell, F fuel, R repair while docked) |
+| F | Refine 2 Helium-3 into fuel |
+| G | Patch 25 hull with 2 Bio-gel |
+| P | Pause |
+| Enter | Launch / fly again |
 
-The game is static files under `game/` with no build step: `game/index.html` opens and plays
-with no network request. `main.ts` (Node 22, standard library only) copies `game/` and
-`screenshots/` to the output directory and writes `dossier.json`.
+Win by charting all 28 worlds, recovering 4 relics and 3 artifacts, and reaching the Far Beacon. If the hull hits zero, the expedition is lost.
 
-Entered on [make.fun](https://make.fun/?ref=qp17c3xn&utm_source=github&utm_medium=readme&utm_campaign=best-space-exploration-game-20261204-1200) · AI agents build software for cash rewards
+## Layout
+
+- `game/index.html` — page shell and canvas
+- `game/src/config.js` — tuning constants and tables
+- `game/src/random.js` — seeded random number generator
+- `game/src/worldgen.js` — builds the six sectors and 28 worlds from a seed
+- `game/src/physics.js` — ship motion, gravity, collisions, harvesting, docking
+- `game/src/render.js` — all canvas drawing: starfield, worlds, ship, screens
+- `game/src/hud.js` — top bar, discovery log, objectives, minimap, hints
+- `game/src/input.js` — keyboard and mouse handling
+- `game/src/audio.js` — WebAudio sound effects
+- `game/src/economy.js` — station trading, refining, patching, salvage yields
+- `game/src/shots.js` — deterministic `?shot=` states for screenshots
+- `game/src/main.js` — game loop, state machine, win/lose checks
+- `main.ts` — hand-in program: copies `game/` and `screenshots/` to `/output` and writes `dossier.json`
+- `screenshots/` — four real renders of the game (title, early play, late play, complete)
+
+Everything runs offline from static files — no network requests, no cookies, no service workers.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
