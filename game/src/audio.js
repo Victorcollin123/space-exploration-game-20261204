@@ -1,6 +1,6 @@
-// Synthesised sound only: every sound is built from oscillators and noise in WebAudio, so the
-// game ships no audio files and makes no network request. The context starts on the first user
-// gesture; screenshot staging never touches it.
+// Synthesised sound only: every sound is built from oscillators and noise in WebAudio, so
+// the game ships no audio files and makes no network request. The context starts on the
+// first user gesture; screenshot staging never touches it.
 
 export function createAudio() {
   let context = null;
@@ -26,10 +26,10 @@ export function createAudio() {
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     if (padNodes) return;
     const gain = ctx.createGain();
-    gain.gain.value = 0.035;
+    gain.gain.value = 0.03;
     gain.connect(ctx.destination);
     const oscillators = [];
-    for (const [frequency, detune] of [[55, 0], [82.5, 4], [110, -5]]) {
+    for (const [frequency, detune] of [[49, 0], [73.42, 5], [98, -6], [146.83, 3]]) {
       const osc = ctx.createOscillator();
       osc.type = 'sine';
       osc.frequency.value = frequency;
@@ -39,9 +39,9 @@ export function createAudio() {
       oscillators.push(osc);
     }
     const lfo = ctx.createOscillator();
-    lfo.frequency.value = 0.07;
+    lfo.frequency.value = 0.05;
     const lfoGain = ctx.createGain();
-    lfoGain.gain.value = 0.015;
+    lfoGain.gain.value = 0.012;
     lfo.connect(lfoGain);
     lfoGain.connect(gain.gain);
     lfo.start();
@@ -66,29 +66,36 @@ export function createAudio() {
 
   /** The sonar ping of a scan. */
   function scanPing() {
-    blip(880, 0.9, 'sine', 0.16, 220);
-    blip(1320, 0.5, 'sine', 0.07, 660);
+    blip(659.25, 0.9, 'sine', 0.16, 164.81);
+    blip(987.77, 0.5, 'sine', 0.07, 493.88);
   }
 
   /** The two-note chime of a first discovery. */
   function discoveryChime() {
-    blip(523.25, 0.5, 'triangle', 0.14);
-    setTimeout(() => blip(783.99, 0.7, 'triangle', 0.14), 140);
+    blip(440, 0.5, 'triangle', 0.14);
+    setTimeout(() => blip(659.25, 0.7, 'triangle', 0.14), 140);
   }
 
   /** A low thud when the hull takes a hit. */
   function hullThud() {
-    blip(90, 0.25, 'square', 0.12, 45);
+    blip(82.41, 0.25, 'square', 0.12, 41.2);
   }
 
   /** The clink of ore landing in the hold. */
   function harvestClink() {
-    blip(1567, 0.12, 'sine', 0.06);
+    blip(1318.5, 0.12, 'sine', 0.06);
+  }
+
+  /** The bright arpeggio of a relic or artifact coming aboard. */
+  function salvageFanfare() {
+    [523.25, 659.25, 783.99].forEach((frequency, index) => {
+      setTimeout(() => blip(frequency, 0.6, 'triangle', 0.13), index * 120);
+    });
   }
 
   /** The rising arpeggio of the expedition's completion. */
   function winFanfare() {
-    [523.25, 659.25, 783.99, 1046.5].forEach((frequency, index) => {
+    [392, 523.25, 659.25, 783.99, 1046.5].forEach((frequency, index) => {
       setTimeout(() => blip(frequency, 0.8, 'triangle', 0.15), index * 160);
     });
   }
@@ -99,10 +106,10 @@ export function createAudio() {
     if (on && !thrustNodes) {
       const osc = ctx.createOscillator();
       osc.type = 'sawtooth';
-      osc.frequency.value = 48;
+      osc.frequency.value = 44;
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.value = 220;
+      filter.frequency.value = 200;
       const gain = ctx.createGain();
       gain.gain.value = 0.0;
       gain.gain.linearRampToValueAtTime(0.045, ctx.currentTime + 0.15);
@@ -121,5 +128,5 @@ export function createAudio() {
     }
   }
 
-  return { unlock, scanPing, discoveryChime, hullThud, harvestClink, winFanfare, setThrust };
+  return { unlock, scanPing, discoveryChime, hullThud, harvestClink, salvageFanfare, winFanfare, setThrust };
 }

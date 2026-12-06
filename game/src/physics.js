@@ -1,8 +1,10 @@
-// Physics and rules: thrust with drift and inertia, fuel burn, harvesting, scanning, docking,
-// hazards (asteroid belt, ion storm, solar flares) and the win/lose checks. No drawing and no
-// browser in here — step() advances one fixed step and returns what happened as bit flags.
-import { HARVEST, HAZARD, RESOURCES, SCAN, SHIP, SOL_SECONDS, STATION, WORLD } from './config.js';
-import { CHARTABLE, EVENT_DAMAGE, EVENT_DISCOVER, EVENT_DOCK, EVENT_HARVEST, EVENT_LOSE, EVENT_RELIC, EVENT_SCAN, EVENT_WIN, RELIC_IDS, cargoUsed, logEntry, sectorAt } from './worldgen.js';
+// Physics and rules: thrust with drift and inertia, gravity wells around gas giants, fuel
+// burn, mining, salvaging relics and artifacts, scanning, docking and the station economy,
+// hazards (asteroid belts, ion storms, solar flares) and the win/lose checks. No drawing and
+// no browser in here — step() advances one fixed step and returns what happened as bit flags.
+import { HARVEST, HAZARD, RESOURCES, SCAN, SHIP, STATION, WORLD } from './config.js';
+import { ARTIFACT_IDS, CHARTABLE, EVENT_ARTIFACT, EVENT_DAMAGE, EVENT_DISCOVER, EVENT_DOCK, EVENT_HARVEST, EVENT_LOSE, EVENT_REFINE, EVENT_RELIC, EVENT_SCAN, EVENT_WIN, RELIC_IDS, cargoUsed, logEntry, sectorAt } from './worldgen.js';
+import { buyFuel, holdHasRoom, patchHull, refineHelium, sellCargo, stationInReach } from './economy.js';
 
 function clampSpeed(ship) {
   const speed = Math.hypot(ship.vx, ship.vy);
@@ -13,7 +15,7 @@ function clampSpeed(ship) {
   return speed;
 }
 
-function nearestBody(state, kind) {
+function nearestBodyOfKind(state, kind) {
   const ship = state.ship;
   let best = null;
   let bestDist = Infinity;
@@ -28,7 +30,7 @@ function nearestBody(state, kind) {
   return { body: best, dist: bestDist };
 }
 
-function damageHull(state, amount, cause) {
+function hurtHull(state, amount, cause) {
   const ship = state.ship;
   if (ship.invulnerable > 0 || state.won || state.lost) return 0;
   ship.hull = Math.max(0, ship.hull - amount);
@@ -48,10 +50,10 @@ export function steerToward(ship, tx, ty) {
   if (dist < 12) return { x: 0, y: 0 };
   const speed = Math.hypot(ship.vx, ship.vy);
   const want = Math.min(SHIP.maxSpeed, 60 + dist * 0.55);
-  const desiredVx = (dx / dist) * want;
-  const desiredVy = (dy / dist) * want;
-  const ax = desiredVx - ship.vx;
-  const ay = desiredVy - ship.vy;
+  const wantVx = (dx / dist) * want;
+  const wantVy = (dy / dist) * want;
+  const ax = wantVx - ship.vx;
+  const ay = wantVy - ship.vy;
   const len = Math.hypot(ax, ay);
   if (len < 1) return { x: 0, y: 0 };
   return { x: ax / len, y: ay / len };
@@ -70,6 +72,21 @@ function applyThrust(ship, tx, ty, dt) {
   ship.thrusting = true;
 }
 
+function pullGravity(state, dt) {
+  const ship = state.ship;
+  for (const body of state.bodies) {
+    if (!body.gravity) continue;
+    const dx = body.x - ship.x;
+    const dy = body.y - ship.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < HAZARD.gravityRadius && dist > body.r + 20) {
+      const strength = HAZARD.gravityPull * (1 - dist / HAZARD.gravityRadius);
+      ship.vx += (dx / dist) * strength * dt;
+      ship.vy += (dy / dist) * strength * dt;
+    }
+  }
+}
+
 function checkDiscovery(state) {
   const ship = state.ship;
   let events = 0;
@@ -86,36 +103,45 @@ function checkDiscovery(state) {
   return events;
 }
 
+function finishSalvage(state, target) {
+  const ship = state.ship;
+  target.yieldLeft = 0;
+  target.salvageProgress = 0;
+  if (target.resource === 'relic') {
+    ship.cargo.relic += 1;
+    state.relics += 1;
+    state.mined += 1;
+    logEntry(state, `Recovered a Relic Fragment at ${target.name} (${state.relics}/${RELIC_IDS.length}).`);
+    return EVENT_RELIC | EVENT_HARVEST;
+  }
+  state.artifacts += 1;
+  state.mined += 1;
+  logEntry(state, `Recovered an Artifact at ${target.name} (${state.artifacts}/${ARTIFACT_IDS.length}).`);
+  return EVENT_ARTIFACT | EVENT_HARVEST;
+}
+
 function runHarvest(state, harvesting, dt) {
   const ship = state.ship;
   ship.harvesting = false;
   ship.harvestTarget = null;
   if (!harvesting || state.won || state.lost) return 0;
   let target = null;
-  let targetDist = Infinity;
+  let targetEdge = Infinity;
   for (const body of state.bodies) {
     if (!body.revealed || !body.resource || body.yieldLeft <= 0) continue;
-    const dist = Math.hypot(body.x - ship.x, body.y - ship.y);
-    if (dist < body.r + HARVEST.range && dist < targetDist) {
+    const edge = Math.hypot(body.x - ship.x, body.y - ship.y) - body.r;
+    if (edge < HARVEST.range && edge < targetEdge) {
+      targetEdge = edge;
       target = body;
-      targetDist = dist;
     }
   }
   if (!target) return 0;
   ship.harvesting = true;
   ship.harvestTarget = target;
-  if (cargoUsed(ship) >= SHIP.cargoMax) return 0;
-  if (target.resource === 'relic') {
-    target.harvestProgress += dt;
-    if (target.harvestProgress >= HARVEST.relicSeconds) {
-      target.yieldLeft = 0;
-      target.harvestProgress = 0;
-      ship.cargo.relic += 1;
-      state.relics += 1;
-      state.mined += 1;
-      logEntry(state, `Recovered a Relic Fragment at ${target.name} (${state.relics}/3).`);
-      return EVENT_RELIC | EVENT_HARVEST;
-    }
+  if (!holdHasRoom(ship)) return 0;
+  if (target.resource === 'relic' || target.resource === 'artifact') {
+    target.salvageProgress += dt;
+    if (target.salvageProgress >= HARVEST.salvageSeconds) return finishSalvage(state, target);
     return 0;
   }
   const amount = HARVEST.rate * dt;
@@ -155,7 +181,8 @@ function runScan(state) {
           best = body;
         }
       }
-      logEntry(state, `Scan clear. Nearest uncharted world: ${best.name}, ${Math.round(bestDist)} km out.`);
+      const resource = best.resource ? ` — ${RESOURCES[best.resource].name} there` : '';
+      logEntry(state, `Scan clear. Nearest uncharted world: ${best.name}, ${Math.round(bestDist)} km out${resource}.`);
     } else {
       logEntry(state, 'Scan clear. Every known world is charted.');
     }
@@ -165,46 +192,40 @@ function runScan(state) {
   return events | EVENT_SCAN;
 }
 
-function dockAtStation(state) {
-  const ship = state.ship;
-  const { body, dist } = nearestBody(state, 'station');
-  if (!body || dist > body.r + STATION.dockRange) return 0;
+function runDock(state) {
+  const reached = stationInReach(state);
+  if (!reached) return 0;
   let events = 0;
-  const sold = Object.entries(ship.cargo).reduce((sum, [key, n]) => sum + Math.floor(n) * RESOURCES[key].price, 0);
-  if (sold > 0) {
-    for (const key of Object.keys(ship.cargo)) ship.cargo[key] = 0;
-    ship.credits += sold;
-    state.creditsEarned += sold;
-    logEntry(state, `Sold cargo at ${body.name} for ${sold} credits.`);
-    events |= EVENT_DOCK;
-  }
-  const need = SHIP.fuelMax - ship.fuel;
-  if (need > 0.5) {
-    const affordable = Math.min(need, ship.credits * STATION.fuelPrice);
-    const cost = Math.ceil(affordable / STATION.fuelPrice);
-    if (affordable > 0) {
-      ship.fuel += affordable;
-      ship.credits -= cost;
-      logEntry(state, `Refuelled at ${body.name} — ${Math.round(ship.fuel)} fuel for ${cost} credits.`);
-      events |= EVENT_DOCK;
-    } else {
-      logEntry(state, `${body.name}: no credits for fuel. Sell cargo or mine more.`);
-    }
-  }
+  if (sellCargo(state, reached.station.name) > 0) events |= EVENT_DOCK;
+  if (buyFuel(state, reached.station.name) > 0) events |= EVENT_DOCK;
   return events;
+}
+
+function runRefine(state) {
+  const reached = stationInReach(state);
+  if (!reached) return 0;
+  return refineHelium(state) > 0 ? EVENT_REFINE : 0;
+}
+
+function runRepair(state) {
+  const reached = stationInReach(state);
+  if (!reached) return 0;
+  return patchHull(state) > 0 ? EVENT_DOCK : 0;
 }
 
 function runHazards(state, dt) {
   const ship = state.ship;
   let events = 0;
   const speed = Math.hypot(ship.vx, ship.vy);
-  const belt = state.bodies.find((b) => b.id === 'ferrum-belt');
-  if (belt && Math.hypot(belt.x - ship.x, belt.y - ship.y) < belt.r && speed > HAZARD.beltMinSpeed) {
-    events |= damageHull(state, HAZARD.beltDamage * (speed / SHIP.maxSpeed) * dt, 'Ferrum Belt debris strikes the hull');
+  for (const belt of state.bodies.filter((b) => b.kind === 'belt')) {
+    if (Math.hypot(belt.x - ship.x, belt.y - ship.y) < belt.r && speed > HAZARD.beltMinSpeed) {
+      events |= hurtHull(state, HAZARD.beltDamage * (speed / SHIP.maxSpeed) * dt, `${belt.name} debris strikes the hull`);
+    }
   }
-  const storm = state.bodies.find((b) => b.id === 'ion-storm');
-  if (storm && Math.hypot(storm.x - ship.x, storm.y - ship.y) < storm.r) {
-    events |= damageHull(state, HAZARD.stormDamage * dt, 'Ion Storm static burns the hull');
+  for (const storm of state.bodies.filter((b) => b.kind === 'storm')) {
+    if (Math.hypot(storm.x - ship.x, storm.y - ship.y) < storm.r) {
+      events |= hurtHull(state, HAZARD.stormDamage * dt, `${storm.name} static burns the hull`);
+    }
   }
   state.flareTimer -= dt;
   const giant = state.bodies.find((b) => b.id === 'ember-giant');
@@ -213,11 +234,11 @@ function runHazards(state, dt) {
     logEntry(state, 'Solar flare warning — Ember Giant is about to erupt. Clear the area.');
   }
   if (state.flareTimer <= 0) {
-    state.flareTimer = HAZARD.flarePeriod + (state.flareSeed() * 14);
+    state.flareTimer = HAZARD.flarePeriod + (state.flareSeed() * 16);
     state.flareWarned = false;
     state.pings.push({ x: giant.x, y: giant.y, r: 0, max: HAZARD.flareRadius, flare: true });
     if (Math.hypot(giant.x - ship.x, giant.y - ship.y) < HAZARD.flareRadius) {
-      events |= damageHull(state, HAZARD.flareDamage, 'Solar flare from Ember Giant scorches the hull');
+      events |= hurtHull(state, HAZARD.flareDamage, 'Solar flare from Ember Giant scorches the hull');
     } else {
       logEntry(state, 'A solar flare washes over Ember Giant. You were clear of it.');
     }
@@ -235,7 +256,7 @@ function checkEnd(state) {
     return EVENT_LOSE;
   }
   if (ship.fuel <= 0 && Math.hypot(ship.vx, ship.vy) < 5) {
-    const { dist } = nearestBody(state, 'station');
+    const { dist } = nearestBodyOfKind(state, 'station');
     if (dist > 400) {
       state.lost = true;
       state.loseReason = 'Stranded — out of fuel, far from any station';
@@ -245,17 +266,18 @@ function checkEnd(state) {
   }
   const beacon = state.bodies.find((b) => b.id === 'beacon');
   const relicsDone = RELIC_IDS.every((id) => state.bodies.find((b) => b.id === id).yieldLeft === 0);
-  if (state.charted >= CHARTABLE.length && relicsDone && beacon.visited) {
+  const artifactsDone = ARTIFACT_IDS.every((id) => state.bodies.find((b) => b.id === id).yieldLeft === 0);
+  if (state.charted >= CHARTABLE.length && relicsDone && artifactsDone && beacon.visited) {
     state.won = true;
-    logEntry(state, 'Expedition complete — every world charted, every relic home, the Far Beacon reached.');
+    logEntry(state, 'Expedition complete — every world charted, every relic and artifact home, the Far Beacon reached.');
     return EVENT_WIN;
   }
   return 0;
 }
 
 /**
- * One fixed step. `control` is { thrustX, thrustY, harvest, scan, dock } — from the player's
- * keys and mouse, or from the screenshot autopilot. Returns event bit flags.
+ * One fixed step. `control` is { thrustX, thrustY, harvest, scan, dock, refine, repair } —
+ * from the player's keys and mouse, or from the screenshot autopilot. Returns event bit flags.
  */
 export function stepWorld(state, control, dt) {
   const ship = state.ship;
@@ -266,6 +288,7 @@ export function stepWorld(state, control, dt) {
   if (state.scanCooldown > 0) state.scanCooldown = Math.max(0, state.scanCooldown - dt);
 
   applyThrust(ship, control.thrustX, control.thrustY, dt);
+  pullGravity(state, dt);
   const drag = Math.max(0, 1 - SHIP.drag * dt);
   ship.vx *= drag;
   ship.vy *= drag;
@@ -275,7 +298,7 @@ export function stepWorld(state, control, dt) {
   if ((ship.x <= 20 || ship.x >= WORLD.width - 20) && Math.abs(ship.vx) > 40) ship.vx *= -0.4;
   if ((ship.y <= 20 || ship.y >= WORLD.height - 20) && Math.abs(ship.vy) > 40) ship.vy *= -0.4;
 
-  for (const ping of state.pings) ping.r += dt * 420;
+  for (const ping of state.pings) ping.r += dt * 460;
   state.pings = state.pings.filter((ping) => ping.r < ping.max);
 
   events |= checkDiscovery(state);
@@ -285,7 +308,9 @@ export function stepWorld(state, control, dt) {
     state.scanCooldown = SCAN.cooldown;
     events |= runScan(state);
   }
-  if (control.dock) events |= dockAtStation(state);
+  if (control.dock) events |= runDock(state);
+  if (control.refine) events |= runRefine(state);
+  if (control.repair) events |= runRepair(state);
   events |= runHazards(state, dt);
   events |= checkEnd(state);
   return events;

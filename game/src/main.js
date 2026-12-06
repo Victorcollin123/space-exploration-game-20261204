@@ -1,15 +1,16 @@
 // Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
-// moves between five screens: title, play, paused, game over and expedition complete.
+// (several in a slow frame, none in a fast one), and the renderer paints what is there. The
+// game moves between five screens: title, play, paused, game over and expedition complete.
 //
-// ?seed=N fixes the starfield and flare timing. ?shot=start|play|end (with &seed=N) stages that
-// scene instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
+// ?seed=N fixes the starfield and flare timing. ?shot=start|play|mid|end (with &seed=N)
+// stages that scene instead of running the loop, paints it twice and sets window.__shotReady
+// for a screenshot.
 import { BEST_KEY, STEP, VIEW } from './config.js';
 import { createRandom } from './random.js';
 import { createWorld, resetWorld } from './worldgen.js';
-import { EVENT_DAMAGE, EVENT_DISCOVER, EVENT_HARVEST, EVENT_LOSE, EVENT_SCAN, EVENT_WIN } from './worldgen.js';
+import { EVENT_ARTIFACT, EVENT_DAMAGE, EVENT_DISCOVER, EVENT_HARVEST, EVENT_LOSE, EVENT_REFINE, EVENT_RELIC, EVENT_SCAN, EVENT_WIN } from './worldgen.js';
 import { steerToward, stepWorld } from './physics.js';
-import { ACTION_CONFIRM, ACTION_DOCK, ACTION_PAUSE, ACTION_SCAN, createInput } from './input.js';
+import { ACTION_CONFIRM, ACTION_DOCK, ACTION_PAUSE, ACTION_REFINE, ACTION_REPAIR, ACTION_SCAN, createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN } from './render.js';
 import { drawHud } from './hud.js';
@@ -86,7 +87,7 @@ function runGame() {
     resetWorld(state);
     accumulator = 0;
     screen = SCREEN_PLAY;
-    announce('Playing. Chart every world, recover 3 relics, reach the Far Beacon.');
+    announce('Playing. Chart every world, recover 4 relics and 3 artifacts, reach the Far Beacon.');
   }
 
   function endGame(won) {
@@ -97,7 +98,7 @@ function runGame() {
     }
     if (won) audio.winFanfare();
     announce(won
-      ? `Expedition complete. ${state.charted} worlds charted, ${state.relics} relics recovered.`
+      ? `Expedition complete. ${state.charted} worlds charted, ${state.relics} relics and ${state.artifacts} artifacts recovered.`
       : `Expedition lost. ${state.loseReason}. ${state.charted} worlds charted.`);
   }
 
@@ -123,6 +124,8 @@ function runGame() {
       harvest: input.harvestHeld(),
       scan: Boolean(actions & ACTION_SCAN),
       dock: Boolean(actions & ACTION_DOCK),
+      refine: Boolean(actions & ACTION_REFINE),
+      repair: Boolean(actions & ACTION_REPAIR),
     };
     const clicked = input.takeCourse();
     if (clicked) {
@@ -149,6 +152,7 @@ function runGame() {
     if (events & EVENT_DISCOVER) audio.discoveryChime();
     if (events & EVENT_SCAN) audio.scanPing();
     if (events & EVENT_DAMAGE) audio.hullThud();
+    if (events & (EVENT_RELIC | EVENT_ARTIFACT)) audio.salvageFanfare();
     if (events & EVENT_HARVEST && state.elapsed - lastClink > 1.2) {
       lastClink = state.elapsed;
       audio.harvestClink();
@@ -159,7 +163,7 @@ function runGame() {
 
   function step(actions) {
     if (screen === SCREEN_TITLE) {
-      stepWorld(state, { thrustX: 0, thrustY: 0, harvest: false, scan: false, dock: false }, STEP);
+      stepWorld(state, { thrustX: 0, thrustY: 0, harvest: false, scan: false, dock: false, refine: false, repair: false }, STEP);
       return;
     }
     const events = stepWorld(state, buildControl(actions), STEP);
@@ -192,7 +196,7 @@ function runGame() {
     }
   });
 
-  announce('Starfall Frontier. Press Enter or click to launch the expedition.');
+  announce('Starfall Frontier II. Press Enter or click to launch the expedition.');
   requestAnimationFrame(frame);
 }
 

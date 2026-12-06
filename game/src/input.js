@@ -1,12 +1,14 @@
-// Keyboard and pointer input. Held keys give a thrust vector; one-shot presses (start, scan,
-// dock, pause) are queued as bit flags and taken once by the loop, so a press between two
-// frames is never lost and never counted twice. A mouse click sets a course: the ship steers
-// itself toward that point until the player thrusts by hand.
+// Keyboard and pointer input. Held keys give a thrust vector; one-shot presses (start,
+// scan, dock, refine, repair, pause) are queued as bit flags and taken once by the loop, so
+// a press between two frames is never lost and never counted twice. A mouse click sets a
+// course: the ship steers itself toward that point until the player thrusts by hand.
 
 export const ACTION_CONFIRM = 1;
 export const ACTION_PAUSE = 2;
 export const ACTION_SCAN = 4;
 export const ACTION_DOCK = 8;
+export const ACTION_REFINE = 16;
+export const ACTION_REPAIR = 32;
 
 const THRUST_KEYS = {
   ArrowLeft: [-1, 0], KeyA: [-1, 0],
@@ -18,6 +20,8 @@ const CONFIRM = new Set(['Enter']);
 const PAUSE = new Set(['KeyP', 'Escape']);
 const SCAN_KEYS = new Set(['KeyE', 'Space']);
 const DOCK_KEYS = new Set(['KeyQ']);
+const REFINE_KEYS = new Set(['KeyF']);
+const REPAIR_KEYS = new Set(['KeyG']);
 const HARVEST_KEYS = new Set(['KeyH']);
 
 export function createInput(canvas) {
@@ -36,6 +40,10 @@ export function createInput(canvas) {
       if (!event.repeat) actions |= ACTION_SCAN;
     } else if (DOCK_KEYS.has(event.code)) {
       if (!event.repeat) actions |= ACTION_DOCK;
+    } else if (REFINE_KEYS.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_REFINE;
+    } else if (REPAIR_KEYS.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_REPAIR;
     } else if (HARVEST_KEYS.has(event.code)) harvestHeld = true;
     else return;
     event.preventDefault();
